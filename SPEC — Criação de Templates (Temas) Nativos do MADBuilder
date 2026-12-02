@@ -1,0 +1,519 @@
+# SPEC — Criação de Templates (Temas) Nativos do MADBuilder
+
+> **Projeto de referência:** `central_saas` — MADBuilder 4.2 / Adianti 7.5
+> **Template de referência:** `theme3-adminlte3` (ativo em `app/config/application.ini`)
+> **Escopo:** como criar um novo template de layout **seguindo o método nativo do MADBuilder**, respeitando a divisão entre **arquivos base** (contrato do framework, iguais em todo tema) e **arquivos específicos** (identidade visual do tema).
+
+---
+
+## 1. Como o MADBuilder seleciona e carrega um template
+
+### 1.1. Configuração (`app/config/application.ini`)
+
+```ini
+[general]
+theme        = theme3-adminlte3   ; tema desktop  -> app/templates/theme3-adminlte3/
+;theme       = theme-builder      ; alternativa
+theme_mobile = theme4             ; tema usado quando a sessão vem de token_mobile
+left_menu    = "1"                ; controla <!--[IF-LEFT-MENU]-->
+top_menu     = "0"                ; controla <!--[IF-TOP-MENU]-->
+left_menu_modules = "1"
+top_menu_modules  = "1"
+dialog_box_type   = "sweetalert"  ; repassado ao BuilderTemplate.init
+use_tabs = 0
+store_tabs = 0
+use_mdi_windows = 0
+multiunit = 1
+change_unit = 1                   ; controla <!--[CHANGE-UNIT]-->
+public_view = "0"                 ; carrega public.html quando "1"
+verify_messages_menu = "0"
+verify_notifications_menu = "0"
+
+[permission]
+user_register  = "0"              ; controla <!--[CREATE-ACCOUNT]-->
+reset_password = "0"              ; controla <!--[RESET-PASSWORD]-->
+```
+
+O **nome do tema é o nome da pasta**. Esse mesmo nome é usado em 5 lugares diferentes (seção 3), por isso deve ser idêntico em todos eles.
+
+> [!NOTE]
+> No ambiente Docker local (`docker-compose.local.yml`), o container monta `.docker/local/central_saas/application.ini` sobre `app/config/application.ini`. Para testar o novo tema localmente, atualize `theme = <nome>` nesse arquivo também.
+
+### 1.2. Fluxo de renderização
+
+```mermaid
+flowchart TD
+    A["index.php"] --> B["BuilderTemplateParser::init('layout')"]
+    B --> C{"Sessão"}
+    C -->|"logado + template=iframe"| D["iframe.html"]
+    C -->|"logado"| E["layout.html"]
+    C -->|"token_mobile"| F["layout-mobile.html / login-mobile.html / public-mobile.html (theme_mobile)"]
+    C -->|"não logado + public_view=1"| G["public.html"]
+    C -->|"não logado"| H["login.html"]
+    D & E & F & G & H --> I["BuilderTemplateParser::parse()"]
+    I --> J["Injeta libraries*.html, {MENU} via BuilderMenuFactory, variáveis de sessão e blocos condicionais"]
+    J --> K["ApplicationTranslator::translateTemplate (_t{...})"]
+    K --> L["echo shell + AdiantiCoreApplication::loadPage() em #adianti_div_content"]
+    L --> M["BuilderTemplate.init({...}) (JS do tema)"]
+```
+
+Após a carga inicial, toda navegação passa por `engine.php` e só substitui o conteúdo de `#adianti_div_content`; **o shell do tema nunca é recarregado**.
+
+---
+
+## 2. Anatomia do `theme3-adminlte3`
+
+### 2.1. Pasta do tema: `app/templates/theme3-adminlte3/`
+
+```
+app/templates/theme3-adminlte3/
+├── layout.html              [ESPECÍFICO]  shell autenticado (AdminLTE 3)
+├── login.html               [ESPECÍFICO]  shell de login (split .left/.right Contransin)
+├── public.html              [ESPECÍFICO]  shell público (public_view=1)
+├── iframe.html              [ESPECÍFICO*] shell sem chrome (?template=iframe)
+├── layout-mobile.html       [ESPECÍFICO]  shell autenticado mobile
+├── login-mobile.html        [ESPECÍFICO]  login mobile
+├── public-mobile.html       [ESPECÍFICO]  público mobile
+├── libraries_theme.html     [ESPECÍFICO]  assets do tema (AdminLTE, fontes, SweetAlert2, C3)
+├── application.css          [ESPECÍFICO]  adaptação dos widgets Adianti ao tema
+├── builder-menu.html        [BASE*]       dropdown de ferramentas do Builder (admin)
+├── libraries.html           [BASE]        núcleo Adianti + MADBuilder
+├── libraries_builder.html   [BASE]        runtime do Builder (usa {template})
+├── libraries_user.html      [BASE/PROJETO] assets globais do projeto
+├── css/   adminlte(.min).css, common.css, custom.css, layout-mobile.css
+├── js/    app(.min).js, custom.js, demo.js, pages/*
+└── img/   avatar*.png, boxed-bg.*, icons.png, default-50x50.gif
+```
+
+`*` = estrutura base, mas o markup interno usa classes do framework CSS do tema (ex.: `dropdown-item` no `builder-menu.html`), por isso deve ser **adaptado** ao novo tema.
+
+### 2.2. Fora da pasta — arquivos que pertencem ao tema
+
+| Arquivo | Papel | Tipo |
+| :--- | :--- | :--- |
+| `app/lib/include/builder/theme3-adminlte3/BuilderTemplate.js` | Inicializador JS do layout (`BuilderTemplate.init`) | ESPECÍFICO (obrigatório) |
+| `app/lib/include/builder/theme3-adminlte3/builder.css` | Estilos das telas do Builder e do top-menu neste tema | ESPECÍFICO (obrigatório) |
+| `app/lib/menu/BuilderMenuTheme3AdminLte3.php` | Gera o HTML do `{MENU}` / `{DROPDOWN_MENU}` | ESPECÍFICO (obrigatório) |
+| `app/lib/menu/BuilderMenuFactory.php` | Mapeia nome do tema → classe de menu | BASE (registrar o tema) |
+| `app/lib/menu/AdiantiMenuBuilder.php` | Gerador legado de menu (`switch ($theme)`) | BASE (opcional registrar) |
+| `app/lib/builder/BuilderTemplateParser.php` | Parser do shell | BASE (não alterar) |
+| `app/lib/include/application.js` | Hooks `Adianti.onBeforeLoad/onAfterLoad/onClearDOM` | BASE (não alterar) |
+| `app/lib/include/builder/builder.js`, `builder-editor-css.js`, `bcontainer/`, `bsignaturedrawcapture/` | Runtime comum do Builder | BASE (não alterar) |
+
+### 2.3. Regra de ouro: Base vs Específico
+
+| | Arquivos BASE | Arquivos ESPECÍFICOS |
+| :--- | :--- | :--- |
+| **O que são** | Contrato do Adianti/MADBuilder | Identidade visual e markup do tema |
+| **Ao criar tema novo** | **Copiar sem alterar** (apenas trocar nome do tema onde houver hardcode) | **Reescrever** com o framework CSS desejado |
+| **Atualizações do Builder** | São sobrescritos por `SystemFrameworkUpdate` / `BuilderPageBatchUpdate` | Mantidos pelo desenvolvedor |
+| **Exemplos** | `libraries.html`, `libraries_builder.html`, `BuilderTemplateParser.php`, `builder.js` | `layout.html`, `login.html`, `libraries_theme.html`, `css/`, `js/`, `BuilderTemplate.js`, `BuilderMenu{Tema}.php` |
+
+---
+
+## 3. Os 5 pontos de registro do nome do tema
+
+Ao criar o tema `meu-tema`, o nome deve existir **exatamente** em:
+
+1. **Pasta** `app/templates/meu-tema/` (lida por `BuilderTemplateParser::init()` e `parse()` via `"app/templates/{$theme}/..."`).
+2. **Pasta** `app/lib/include/builder/meu-tema/` (carregada por `libraries_builder.html` via `{template}`).
+3. **`BuilderMenuFactory::getInstance()`** — sem isso o sistema lança `Exception('Theme not definied')` e o `index.php` quebra:
+   ```php
+   else if ($theme == 'meu-tema')
+   {
+       return new BuilderMenuMeuTema($menu);
+   }
+   ```
+4. **`app/control/NotificationList.class.php` e `app/control/MessageList.class.php`** — `BuilderTemplate.js` faz polling em `engine.php?class=MessageList&theme=meu-tema` e `engine.php?class=NotificationList&theme=meu-tema`. Essas classes fazem `if/else if` por nome de tema **sem `else` padrão**: se o novo tema não for incluído nelas, `parent::__construct()` não é chamado e o sistema lança `TypeError: in_array(): Argument #2 ($haystack) must be of type array, null given` em `TElement::openTag()`.
+5. **`application.ini`** → `theme = meu-tema` (ou `theme_mobile`).
+
+Opcional: adicionar um `case 'meu-tema':` em `AdiantiMenuBuilder::parse()` (gerador legado usado por algumas telas internas; o `default` gera markup do `theme4`).
+
+---
+
+## 4. Arquivos BASE — conteúdo e regras
+
+### 4.1. `libraries.html` (copiar sem alterar)
+
+Ordem obrigatória: jQuery → Bootstrap → plugins → `adianti.min.js` → `lib/adianti/include/components.min.js` → `lib/mad/include/components.min.js` → `app/lib/include/application.js` → `firebaseService.js`/`ChatApp.js` (module) → `system.js` → CSS do framework → `application.css` do tema.
+
+Única linha ligada ao tema (deve usar o placeholder, nunca nome fixo):
+```html
+<link href="app/templates/{template}/application.css?afver=4.2" rel="stylesheet" type="text/css" media="screen">
+```
+> [!NOTE]
+> No `theme-builder` essa linha está com o nome fixo `app/templates/theme-builder/application.css`. Em temas novos prefira `{template}`.
+
+### 4.2. `libraries_builder.html` (copiar sem alterar)
+
+```html
+<script src="app/lib/include/builder/builder.js?appver=3452" type="text/javascript"></script>
+<script src="app/lib/include/builder/builder-editor-css.js?appver=705" type="text/javascript"></script>
+<script src="app/lib/include/builder/{template}/BuilderTemplate.js?appver=705" type="text/javascript"></script>
+<link href="app/lib/include/builder/{template}/builder.css?appver=705" rel="stylesheet" type="text/css" media="screen">
+<script src="app/lib/include/builder/bcontainer/bcontainer.js?appver=705" type="text/javascript"></script>
+<link href="app/lib/include/builder/bcontainer/bcontainer.css?appver=705" rel="stylesheet" type="text/css" media="screen">
+<script src="app/lib/include/builder/bsignaturedrawcapture/bsignaturedrawcapture.js?appver=705" type="text/javascript"></script>
+<link href="app/lib/include/builder/bsignaturedrawcapture/bsignaturedrawcapture.css?appver=705" rel="stylesheet" type="text/css" media="screen">
+```
+Por isso a pasta `app/lib/include/builder/{tema}/` é obrigatória (seção 6).
+
+### 4.3. `libraries_user.html` (base do projeto)
+
+Assets globais de negócio, iguais para todos os temas do projeto (no `central_saas`: `contransin.css`, `ContransinWs.js`, `contraActions.js`, componentes `*Component.js`, etc.). Também é onde o Editor de CSS do Builder (`BuilderCustomCssService`) anexa `app/lib/include/css/builder_user_custom_css.css`.
+**Regra:** copie o `libraries_user.html` do tema ativo, para que o novo tema herde todas as dependências do projeto.
+
+### 4.4. `builder-menu.html` (base, markup adaptável)
+
+Injetado em `<!--{BUILDER-MENU}-->` somente quando `login == 'admin'` **e** `general.token` está preenchido. Deve manter os links:
+
+| Item | Ação |
+| :--- | :--- |
+| Atualizar códigos | `index.php?class=BuilderPageBatchUpdate` |
+| Atualizar base de dados | `index.php?class=BuilderDatabaseDiffForm&method=onLoad` |
+| Atualizar menus | `index.php?class=BuilderMenuUpdate&method=onAskUpdate&register_state=false` |
+| Atualizar permissões | `index.php?class=BuilderPermissionUpdate&method=onAskUpdate&register_state=false` |
+| Atualizar framework | `index.php?class=SystemFrameworkUpdate` |
+| Arquivos de configuração | `index.php?class=BuilderConfigList` |
+| Editor de estilos | `onclick="BuilderEditorCss.initEditorCss()"` |
+| Debug Console | `onclick="Builder.enableDebugConsole()"` |
+| Database Manager | `db-mad-manager.php` (target `_blank`) |
+
+Todos os links internos com `generator="adianti"`. Só as classes CSS do dropdown mudam conforme o tema.
+
+---
+
+## 5. Arquivos ESPECÍFICOS — contrato obrigatório
+
+### 5.1. Estrutura mínima de qualquer shell (`layout`, `login`, `public`, `*-mobile`, `iframe`)
+
+```html
+<head>
+    {LIBRARIES}
+    {LIBRARIES_THEME}
+    {LIBRARIES_BUILDER}
+    {LIBRARIES_USER}
+    {HEAD}            <!-- CSS/JS registrados via TPage::include* -->
+</head>
+<body ...>
+    ...
+    <div id="adianti_div_content"></div>        <!-- páginas (TPage) -->
+    <div id="adianti_online_content"></div>     <!-- respostas static=1 -->
+    <div id="adianti_online_content2"></div>
+    <div id="adianti_right_panel" class="right-panel"></div> <!-- cortina lateral -->
+    <script> BuilderTemplate.init({...}); </script>
+</body>
+```
+
+Ordem dos 4 bundles é obrigatória (o tema depende do jQuery/Adianti, o Builder depende do tema, o projeto depende de tudo).
+
+> [!IMPORTANT]
+> `BuilderTemplateParser::parse()` remove **todos** os comentários HTML (`<!--.*?-->`) no final. Nunca dependa de comentários no shell; e lembre que os blocos condicionais abaixo só funcionam por serem processados **antes** dessa limpeza.
+
+### 5.2. `layout.html` — shell autenticado
+
+Requisitos adicionais além de 5.1:
+
+- `<body id="builder-layout" class="builder-template-layout ... {builder_top_menu}">`
+  - `id="builder-layout"` é exigido pelo Editor de CSS (todas as regras geradas começam com `#builder-layout`).
+  - `{builder_top_menu}` vira `top-menu-only` quando não há menu lateral (estilizado em `builder.css`).
+- Área de conteúdo com `id="adianti_content"` contendo a barra de abas:
+  ```html
+  <section class="content" id="adianti_content">
+    <div class="adianti_tabs_container">
+      <div id="adianti_tab_content"></div>
+      <a onclick="__adianti_scroll_tab('left')"  class="tab-arrow tab-arrow-left"  href="#">…</a>
+      <a onclick="__adianti_scroll_tab('right')" class="tab-arrow tab-arrow-right" href="#">…</a>
+    </div>
+    <div id="adianti_div_content"></div>
+  </section>
+  ```
+- Menu lateral dentro de `<!--[IF-LEFT-MENU]-->…<!--[/IF-LEFT-MENU]-->` com `{MENU}`.
+- Top menu dentro de `<!--[IF-TOP-MENU]-->` com container `.builder-menu#navbar-builder-top-menu-collapse`, `{TOP-MENU-BUILDER}` e as setas `.arrow-menus-scroll`.
+- Pontos de injeção do header:
+  - `.navbar-custom-menu` → `BuilderTemplate.loadSearchBar()` anexa o `SearchBox`.
+  - `#envelope_messages` e `#envelope_notifications` → recebem `MessageList` / `NotificationList` (opcional; se ausentes, o polling apenas não exibe nada).
+  - `<!--{BUILDER-MENU}-->`.
+- Menu de usuário com `{username}`, `{usermail}`, foto `app/images/photos/{login}.jpg` (fallback `app/templates/{template}/img/avatar5.png`) e links:
+  - `index.php?class=SystemProfileView`
+  - `index.php?class=LoginForm&method=reloadPermissions&static=1` (`generator="adianti"`)
+  - `index.php?class=LoginForm&method=onLogout&static=1` (`generator="adianti"`)
+  - `<!--[CHANGE-UNIT]--> index.php?class=SystemChangeUnitForm&method=onShow <!--[/CHANGE-UNIT]-->`
+- Rodapé admin: `<!--[IFADMIN]-->` com `BuilderEditorCss.initEditorCss(true)`, `SystemModulesCheckView`, `Adianti.showDebugPanel()`.
+- Painel de debug do Adianti:
+  ```html
+  <div id="adianti_debug_panel" class="debug-panel">
+      <i onclick="Adianti.hideDebugPanel()" class="fa fa-times" title="_t{Close}"></i>
+      <span> Request URL </span><span> Request Data </span>
+      <div id="request_url_panel"></div>
+      <div id="request_data_panel"></div>
+  </div>
+  ```
+- Chat (opcional): `<!--[IF-CHAT]-->` com `#chat-container`, `#chat-list`, `#chat-windows` (ver `theme-builder/layout.html`).
+- Inicialização completa:
+  ```html
+  <script>
+    BuilderTemplate.init({
+      top_menu: {top_menu_var},
+      top_menu_only: {top_menu_only},
+      language: '{lang}',
+      debug: '{debug}',
+      application_name: '{application}',
+      use_mdi_windows: {use_mdi_windows},
+      store_tabs: {store_tabs},
+      use_tabs: {use_tabs},
+      verify_messages_menu: {verify_messages_menu},
+      verify_notifications_menu: {verify_notifications_menu},
+      public_layout: false,
+      firebase_token: '{firebase_token}',
+      firebase_config: {firebase_config},
+      theme: '{user_theme}',
+      dialog_box_type: '{dialog_box_type}',
+      user_id: '{user_id}',
+      login: '{login}',
+      users: {users},
+      chat_enabled: {chat_enabled},
+      single_tab_mode: {single_tab_mode},
+      mad_debug_console: {mad_debug_console}
+    });
+  </script>
+  ```
+  > [!NOTE]
+  > O `layout.html` atual do `theme3-adminlte3` omite as chaves de firebase/chat/`mad_debug_console`. Em temas novos inclua todas: placeholders não usados ficam como texto literal e podem quebrar o JS, e o parser sempre substitui esses valores (`false`/`null` quando desativados).
+
+### 5.3. `login.html`
+
+- Mesmo contrato de 5.1 (sem menus).
+- `<body class="login-page builder-template-login">`.
+- Pode ter identidade livre (no `central_saas`: split `.left` com `/app/images/new_logo.jpg` e `.right` verde `#00a44e` contendo `#adianti_div_content`, onde o `LoginForm` é renderizado).
+- Links condicionais:
+  ```html
+  <!--[CREATE-ACCOUNT]--> <a href="index.php?class=SystemRegistrationForm">_t{Create account}</a> <!--[/CREATE-ACCOUNT]-->
+  <!--[RESET-PASSWORD]--> <a href="index.php?class=SystemRequestPasswordResetForm">_t{Reset password}</a> <!--[/RESET-PASSWORD]-->
+  ```
+- Init com `public_layout: true`, `use_tabs/store_tabs/use_mdi_windows: false`, `verify_*: false`.
+
+### 5.4. `public.html`
+
+- Shell para `public_view = "1"`; usa `{MENU}` (gerado de `menu-public.xml`) dentro de `<!--[IF-LEFT-MENU]-->`.
+- Botão de login: `<a generator="adianti" href="index.php?class=LoginForm">`.
+- Init com `public_layout: true`.
+
+### 5.5. `iframe.html`
+
+- Sem menus; inclui `lib/adianti/include/iframe.js` após `{HEAD}`.
+- `<html id="iframe_content">` (o `application.css` usa `#iframe_content #div_breadcrumbs {display:none}`).
+- Contém `.adianti_iframe_navbar` + os 4 containers.
+- **Não** chama `BuilderTemplate.init`; apenas `__adianti_set_language('{lang}');`.
+
+### 5.6. Variantes mobile (`layout-mobile.html`, `login-mobile.html`, `public-mobile.html`)
+
+- Usadas quando a sessão vem de `token_mobile` (`BuilderMobileService`), com o tema definido em `theme_mobile`.
+- Carregam adicionalmente `app/templates/{template}/css/layout-mobile.css`.
+- `<body class="... layout-mobile">`, sem sidebar; título em `.builder-mobile-title`.
+- Mesmo que o tema não seja usado como `theme_mobile`, **os 3 arquivos devem existir** (o parser os abre por nome).
+
+### 5.7. `libraries_theme.html`
+
+Somente os assets do framework visual do tema. No `theme3-adminlte3`:
+```html
+<script src="app/lib/include/admin-all.min.js?appver=730" type="text/javascript"></script>
+<link   href="app/lib/include/admin.min.css?appver=730" rel="stylesheet" type="text/css" media="screen">
+<link   href="https://fonts.googleapis.com/css?family=Source+Sans+Pro:300,400,400i,700" rel="stylesheet">
+<script src="app/templates/{template}/js/app.min.js"></script>
+<link   href="app/templates/{template}/css/adminlte.min.css" rel="stylesheet" type="text/css" media="screen">
+<script src="app/templates/{template}/js/custom.js"></script>
+<link rel='stylesheet' href='app/lib/include/c3/c3.min.css'>
+<script src='app/lib/include/c3/d3.min.js'></script>
+<script src='app/lib/include/c3/c3.min.js'></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+```
+Regras:
+- Caminhos internos sempre com `app/templates/{template}/...`.
+- Se `dialog_box_type = "sweetalert"`, a biblioteca SweetAlert usada pelo `BuilderTemplate.js` **precisa** estar aqui (`theme3-adminlte3` → SweetAlert2 `Swal.fire`; `theme-builder` → SweetAlert v1 `swal()` de `theme4/js/sweetalert.min.js`).
+
+### 5.8. `application.css` e `css/`
+
+- `application.css`: adapta todos os widgets Adianti/MADBuilder ao framework CSS do tema (painéis `BootstrapFormBuilder`, datagrids, `TWindow`/MDI, `#adianti_right_panel`, abas `#adianti_tab_content`, campos `tfield`/`tcombo`, timeline, kanban, etc.). No `theme3-adminlte3` ele consolida `css/common.css` + `css/custom.css` (≈3200 linhas). **Base inicial recomendada:** copiar o `application.css` do tema de mesmo framework CSS e ajustar.
+- `css/common.css`: regras genéricas Adianti (painéis, forms clássicos, BFBuilder, datagrid).
+- `css/custom.css`: ajustes do tema (abas, login, componentes, checkbox/radio `filled-in`, labels/progress).
+- `css/layout-mobile.css`: regras de `.layout-mobile` (header 50px, sem margem lateral, cortina 100% em telas pequenas).
+
+> [!WARNING]
+> **Armadilhas comuns de CSS em temas derivados do `theme3-adminlte3`:**
+> 1. **Sidebar × Topbar (`layout-navbar-fixed`):** o AdminLTE 3 aplica `position: fixed; width: 250px` em `.layout-navbar-fixed .wrapper .brand-link` e `left: 0` em `.main-header`. Ao alterar largura ou altura da sidebar/topbar, sobrescreva `.brand-link` para `position: relative` dentro da coluna flex da `.main-sidebar`, posicione `.main-header` a partir de `left: var(--sidebar-width)` no desktop e garanta `z-index` da `.main-sidebar` acima do `.main-header`.
+> 2. **Cortina lateral (`#adianti_right_panel`):**
+>    - **Não** coloque `z-index` baixo em `.content-wrapper` (ex.: `position: relative; z-index: 1`), pois isso cria um *stacking context* que prende `#adianti_right_panel` atrás do `.main-header`.
+>    - `#adianti_right_panel.right-panel` é o container externo de **100% da largura**; quem recebe a largura configurada pela página (ex.: `width: 70% !important` via `TStyle('right-panel > .container-part[page-name=...]')`) é o filho direto `.container-part`. Mantenha `#adianti_right_panel.right-panel` com `background: transparent` (e `z-index` acima do `.main-header`/`.main-sidebar`) e aplique fundo, borda e sombra apenas em `#adianti_right_panel.right-panel > .container-part`.
+
+### 5.9. `js/custom.js`
+
+Comportamentos de UI do tema. No `theme3-adminlte3`:
+- fecha o menu lateral (`body.sidebar-open`) ao clicar em `#side-menu a[generator="adianti"]`;
+- fecha dropdowns após clique em `ul.dropdown-menu a[generator="adianti"]`;
+- marca `.nav-link.active` (e os pais em `ul.nav-treeview.has-treeview`) no menu.
+
+Pode sobrescrever funções globais do Adianti; ex.: `theme-builder/js/custom.js` redefine `__adianti_block_ui` para usar o loader do tema.
+
+---
+
+## 6. `BuilderTemplate.js` do tema (`app/lib/include/builder/{tema}/`)
+
+Objeto global `window.BuilderTemplate` com a API mínima abaixo (chamada pelo shell e por outras partes do Builder):
+
+| Método | Responsabilidade |
+| :--- | :--- |
+| `init(options)` | Orquestra tudo (ver sequência abaixo) |
+| `initTopMenu()` | Comportamento do top menu (`.builder-menu`, setas, dropdowns) |
+| `resizeBuilderMenu()` | Recalcula largura do top menu e exibe setas `.show-arrows` |
+| `clickBuilderMenuOption(el)` | Posiciona submenu do top menu |
+| `loadSearchBar()` | `$.get('engine.php?class=SearchBox')` → `.navbar-custom-menu` |
+| `updateMessagesMenu()` | `$.get('engine.php?class=MessageList&theme=<tema>')` → `#envelope_messages` |
+| `updateNotificationsMenu()` | `$.get('engine.php?class=NotificationList&theme=<tema>')` → `#envelope_notifications` |
+| `enableSweetAlert()` | Sobrescreve `__adianti_dialog` e `__adianti_question` |
+
+Sequência obrigatória de `init` (modelo `theme3-adminlte3`):
+```javascript
+const init = function(options) {
+    if (options.mad_debug_console) { System.initDebugConsole(); }
+
+    if (options.top_menu)                      { BuilderTemplate.initTopMenu(); }
+    else if (options.public_layout == false)   { BuilderTemplate.loadSearchBar(); }
+
+    BuilderTemplate.users            = options.users;
+    BuilderTemplate.chat_enabled     = options.chat_enabled;
+    BuilderTemplate.firebase_token   = options.firebase_token;
+    BuilderTemplate.single_tab_mode  = options.single_tab_mode;
+    BuilderTemplate.firebase_config  = options.firebase_config;
+    BuilderTemplate.application_name = options.application_name;
+
+    if (BuilderTemplate.single_tab_mode == true) {
+        setTimeout(function(){ System.checkMultipleTabs(options.application_name); });
+    }
+
+    initFirebase(); // FirebaseService.init + ChatApp.init/disable
+
+    if (options.public_layout == false) {
+        BuilderTemplate.updateMessagesMenu();
+        BuilderTemplate.updateNotificationsMenu();
+        if (options.verify_messages_menu)      { setInterval(BuilderTemplate.updateMessagesMenu,      Math.max(5000, options.verify_messages_menu)); }
+        if (options.verify_notifications_menu) { setInterval(BuilderTemplate.updateNotificationsMenu, Math.max(5000, options.verify_notifications_menu)); }
+    }
+
+    if (options.dialog_box_type == 'sweetalert') { BuilderTemplate.enableSweetAlert(); }
+
+    // OBRIGATÓRIO — inicialização do núcleo Adianti
+    __adianti_set_name(options.application_name);
+    __adianti_init_tabs(options.use_tabs, options.store_tabs, options.use_mdi_windows);
+    __adianti_set_language(options.language);
+    __adianti_set_debug(options.debug);
+};
+```
+
+Temas com recursos extras (como `theme-builder`) adicionam `initLeftMenu`, `processTheme`/`changeStyle`/`defineTheme` (troca de skin via `BuilderConfigForm::setTheme` → `BuilderService::setTheme`) e `processFastDrop`.
+
+`builder.css` (mesma pasta) estiliza telas internas do Builder (`#database-merge`, `#builderConfigForm`, `.builder-detail-form`), o top menu (`div.builder-menu`, `.arrow-menus-scroll`, `.show-arrows`), `body.top-menu-only` e ajustes de `#adianti_div_content`/`.info-box`. Copie o do tema de mesmo framework CSS e adapte os seletores do header/sidebar.
+
+---
+
+## 7. Classe de menu do tema (`app/lib/menu/BuilderMenu{Tema}.php`)
+
+`BuilderMenu` (abstrata) já lê `menu.xml`/`menu-public.xml`, `top_menu.xml` e `menu-navbar-dropdown.xml`, aplica `SystemPermission::checkPermission`, trata abas (`#adianti_open_tab=1`) e converte ações para `index.php?class=...`. A subclasse só gera **markup**:
+
+| Método | Placeholder | Obrigatório |
+| :--- | :--- | :--- |
+| `getMenu()` | `{MENU}` | sim (abstrato) |
+| `getModuleMenu()` | `{MODULE_MENU}` | sim (abstrato; pode retornar `''`) |
+| `getDropdownNavbarMenu()` | `{DROPDOWN_MENU}` | sim (abstrato) |
+| `getTopMenu()` | `{TOP-MENU-BUILDER}` | herdado (`ul#top-menu.nav.navbar-nav`), sobrescreva se necessário |
+| `getTopModuleMenu()` | `{TOP-MODULE-MENU-BUILDER}` | herdado (`''`) |
+
+Exemplo (`BuilderMenuTheme3AdminLte3::getMenu`):
+```php
+public function getMenu()
+{
+    $menu = TElement::tag('ul', '', [
+        'class'          => 'nav nav-pills nav-sidebar flex-column',
+        'id'             => 'side-menu',
+        'role'           => 'menu',
+        'data-widget'    => 'treeview',
+        'data-accordion' => 'false'
+    ]);
+    $menu->add($this->getItemMenu($this->items));
+    return $menu->getContents();
+}
+```
+Regras de cada item: `<a href="{action}" generator="adianti">`, ícone via `new TImage($item['icon'])`, submenus recursivos, e `href="#"` quando não há ação. Mantenha `id="side-menu"` (usado por `js/custom.js`).
+
+---
+
+## 8. Referência do `BuilderTemplateParser`
+
+### 8.1. Blocos condicionais
+
+| Bloco | Mantido quando |
+| :--- | :--- |
+| `<!--{BUILDER-MENU}-->` | substituído por `builder-menu.html` se `login == 'admin'` e `token` definido |
+| `<!--[IFADMIN]-->…<!--[/IFADMIN]-->` | admin + token |
+| `<!--[IFADMIN-LEFT-MENU]-->…` | admin + token + `left_menu = 1` |
+| `<!--[IF-LEFT-MENU]-->…` | `left_menu = 1` (ou ambos menus desligados) |
+| `<!--[IF-TOP-MENU]-->…` | `top_menu = 1` |
+| `<!--[CHANGE-UNIT]-->…` | `multiunit` e `change_unit` e usuário com > 1 unidade |
+| `<!--[IF-CHAT]-->…` | logado e `SystemChatService::isEnabled()` |
+| `<!--[CREATE-ACCOUNT]-->…` | `permission.user_register = "1"` |
+| `<!--[RESET-PASSWORD]-->…` | `permission.reset_password = "1"` |
+
+### 8.2. Variáveis
+
+- **Bundles:** `{LIBRARIES}` `{LIBRARIES_THEME}` `{LIBRARIES_BUILDER}` `{LIBRARIES_USER}` `{HEAD}`
+- **Menus:** `{MENU}` `{MODULE_MENU}` `{DROPDOWN_MENU}` `{TOP-MENU-BUILDER}` `{TOP-MODULE-MENU-BUILDER}`
+- **Layout:** `{builder_top_menu}` `{top_menu_only}` `{top_menu_var}` `{template}`
+- **App/config:** `{application}` `{title}` `{lang}` `{debug}` `{class}` `{query_string}` `{dialog_box_type}` `{use_tabs}` `{store_tabs}` `{use_mdi_windows}` `{single_tab_mode}` `{verify_messages_menu}` `{verify_notifications_menu}` `{mad_debug_console}`
+- **Sessão:** `{login}` `{user_id}` `{username}` `{usermail}` `{frontpage}` `{userunitid}` `{userunitname}` `{user_theme}`
+- **Firebase/Chat:** `{firebase_token}` `{firebase_config}` `{users}` `{chat_enabled}`
+- **Tradução:** `_t{Chave}` (aplicado depois, por `ApplicationTranslator::translateTemplate`)
+
+> [!CAUTION]
+> Placeholders que **não** estão nessa lista (ex.: `{favicon}`, `{template_title}`, presentes em `public.html`/`*-mobile.html` do `theme3-adminlte3`) **não são substituídos** e chegam literais ao navegador. Use caminhos fixos (`app/images/favicon.png`) ou `{title}`.
+
+---
+
+## 9. Passo a passo — criar um novo template nativo
+
+Exemplo: `meu-tema` derivado do `theme3-adminlte3`.
+
+1. **Copiar a pasta do tema de referência**
+   ```
+   app/templates/theme3-adminlte3/  →  app/templates/meu-tema/
+   ```
+2. **Manter intactos os arquivos BASE:** `libraries.html`, `libraries_builder.html`, `libraries_user.html`. Confirmar que usam `{template}` (sem nome fixo de tema).
+3. **Reescrever os arquivos ESPECÍFICOS** com o novo visual: `layout.html`, `login.html`, `public.html`, `iframe.html`, `*-mobile.html`, `libraries_theme.html`, `application.css`, `css/`, `js/custom.js`, `img/` — obedecendo os contratos da seção 5 (containers, `#builder-layout`, blocos condicionais, `BuilderTemplate.init`).
+4. **Adaptar `builder-menu.html`** às classes de dropdown do novo tema, mantendo todos os links da seção 4.4.
+5. **Criar o runtime do Builder:**
+   ```
+   app/lib/include/builder/theme3-adminlte3/  →  app/lib/include/builder/meu-tema/
+   ```
+   Em `BuilderTemplate.js`, trocar `&theme=theme3-adminlte3` por `&theme=meu-tema` em `updateMessagesMenu`/`updateNotificationsMenu`, e ajustar os seletores do header/menu. Adaptar `builder.css`.
+6. **Criar a classe de menu:** `app/lib/menu/BuilderMenuMeuTema.php` estendendo `BuilderMenu` (copiar `BuilderMenuTheme3AdminLte3.php` e ajustar o markup).
+7. **Registrar o tema no PHP:** adicionar em `BuilderMenuFactory` (seção 3), em `app/control/NotificationList.class.php` e `app/control/MessageList.class.php` e, opcionalmente, em `AdiantiMenuBuilder`.
+8. **Ativar** em `app/config/application.ini`: `theme = meu-tema` (e em `.docker/local/central_saas/application.ini` se estiver usando o Docker local).
+9. **Validar** com o checklist abaixo.
+
+### 9.1. Alternativa leve — apenas uma skin
+
+Se a estrutura do `theme-builder` atender, não é preciso criar tema: basta criar `app/templates/theme-builder/themes/<skin>.css` com as variáveis `:root { --main-color: …; --header-height: …; … }` (modelo: `themes/contransin.css`) e um item `<a href="#" class="change-theme" theme="<skin>">` em `.builder-list-themes` no `layout.html`. A escolha é salva por usuário em `SystemPreference('builder_user_themes')` via `BuilderConfigForm::setTheme`.
+
+---
+
+## 10. Checklist de validação
+
+- [ ] Os 13 arquivos da raiz existem em `app/templates/{tema}/` (incluindo as 3 variantes mobile e `iframe.html`).
+- [ ] `app/lib/include/builder/{tema}/BuilderTemplate.js` e `builder.css` existem.
+- [ ] Tema registrado no `BuilderMenuFactory` e classe `BuilderMenu{Tema}` criada.
+- [ ] Todos os shells têm os 4 bundles na ordem certa e os containers `#adianti_div_content`, `#adianti_online_content`, `#adianti_online_content2`, `#adianti_right_panel`.
+- [ ] `layout.html` tem `body#builder-layout`, `#adianti_content`, `.adianti_tabs_container`/`#adianti_tab_content`, `#adianti_debug_panel` e `BuilderTemplate.init` com todas as chaves.
+- [ ] Nenhum placeholder fora da lista da seção 8.2.
+- [ ] `libraries_theme.html` carrega a biblioteca de diálogo compatível com `enableSweetAlert()`.
+- [ ] URLs de `MessageList`/`NotificationList` usam o nome do novo tema **e** o tema está tratado em `app/control/MessageList.class.php` e `app/control/NotificationList.class.php`.
+- [ ] Cortina lateral (`#adianti_right_panel > .container-part`) abre acima do menu superior respeitando a largura configurada pela tela, com o restante da tela visível ao fundo.
+- [ ] Testes manuais: login → layout; navegação pelo menu sem reload; abrir `TWindow`; abrir cortina lateral e fechar com `Template.closeRightPanel()`; ação `static=1`; `TMessage`/`TQuestion`; como `admin`, abrir o menu do Builder e o Editor de CSS; `?template=iframe`; `left_menu=0`/`top_menu=1`.
